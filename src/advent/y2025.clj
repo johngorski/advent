@@ -1,6 +1,6 @@
 (ns advent.y2025
   (:require
-   [advent.grid :as grids]
+   [advent.grid :as grids :refer [v+ v-]]
    ;; [advent.puzzle :as puzzle]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
@@ -1280,5 +1280,271 @@ number = #'\\d+'
 
 ;; Here, it's probably also enough to proceed with the joltages reachable after n-1 button presses,
 ;; since there's no need to optimize by avoiding pushing the same button multiple times in a row.
+
+
+(defn make-joltage-button [wiring]
+  (apply comp (map (fn [inc-idx]
+                     (fn [prev-joltages]
+                       (update prev-joltages inc-idx inc)))
+                   wiring)))
+
+(comment
+  ((make-joltage-button [1 3]) [0 0 0 0])
+  ;; => [0 1 0 1]
+  ())
+
+(defn joltage-goal-checker [goal-joltages]
+  (fn [joltages]
+    (not-any? identity (map < goal-joltages joltages))))
+
+(comment
+  ((joltage-goal-checker [1 2 3 4]) [1 2 3 0])
+  ;; => true
+  ((joltage-goal-checker [1 2 3 4]) [1 2 3 4])
+  ;; => true
+  ((joltage-goal-checker [1 2 3 4]) [1 2 4 4])
+  ;; => false
+  ())
+
+;; Waaait no no no no o no:
+;; We don't have time to wait for these answers.
+;; What we should do instead is generate and invert a matrix.
+
+;; So, back to basics:
+;; Ax = b
+;; b: goal joltages
+;;    ...? maybe?
+;;    This would mean b has dimensions of num-joltages x 1
+;; I like x being how many times we press each button. That's good.
+;; So the rows of x correspond to how many times each button is pressed.
+;; As a vector, there's one column for x.
+;; So x's dimensions are num-buttons x 1
+;; And that leave's A's dimensions as num-joltages x num-buttons.
+;; This would be constructed as one column per button, where the entries
+;; of the row, top to bottom, are 0 when the row index is not in the wiring
+;; diagram and 1 if it is.
+;; Per Wikipedia, non-square matrices, under certain conditions, *may* have left-
+;; or right-inverses. We would need a left-index here, I believe.
+;; A^-1 would have dimensions num-buttons x num-joltages.
+;; A^-1 x A x x = A^-1 x b would have dimensions
+;; (num-buttons x num-joltages) x (num-joltages x num-buttons) = (num-buttons x num-joltages) x (num-joltages x 1), which properly simplifies each side to
+;; (num-buttons x num-joltages) x (num-joltages x num-buttons) = (num-buttons x num-joltages) x (num-joltages x 1)
+;; ...hm, where is this going?
+
+;; After learning about (pseudo)inverses for rectangular matrices, I think there's a way forward.
+;; Ax = b
+;; j = number of joltages in machine
+;; b dimensions: j x 1
+;; i = number of buttons in machine
+;; x dimensions: i x 1
+;; In general, we want to multiply a matrix by x to get the joltages after pressing each button
+;; that many times.
+;; If A's dimensions are m x n, we need to multiply (m x n) by (i x 1) to get (j x 1)
+;; This leaves us with n = i and m = j; A is a (j x i) matrix: one row per target joltage,
+;; one column per button.
+;; I wonder, in our puzzle input, how often A is square (j = i), wide (j > i), and tall (j < i)?
+
+(defn joltage-matrix-shape-type [{:keys [buttons joltages] :as machine}]
+  (let [i (count buttons)
+        j (count joltages)]
+    (cond
+      (< i j) :wide
+      (< j i) :tall
+      :=ij :square)))
+
+(comment
+  (map (comp joltage-matrix-shape-type parse-machine) sample-10-lines)
+  ;; => (:tall :square :wide)
+  ())
+;; So right here in the sample, we have an example of each. Our shape type method right here could
+;; be the dispatch function for the multimethod. Neat!
+;; But here's an issue: A right-inverse doesn't get us anywhere, right?
+;; We'd be fine if we had left- or full inverses only, but the right-inverses screw us up.
+(comment
+  (frequencies (map (comp joltage-matrix-shape-type parse-machine) (in-lines 10)))
+  ;; => {:wide 58, :tall 65, :square 28}
+  ())
+
+;; That was a neat idea, but if I can't solve for the case where A only has a right-inverse, I don't
+;; think there's much I can do here.
+;; This is before we even get to the minimal button-press step, since rectangular matrix
+;; pseudoinverses are not unique. I'd still have to multply both sides by a left-inverse, and see
+;; which multiplication gives me an all-nonnegative-integer solution for x, the least of its kind.
+;; So, even in the case of matrices with left-inverses, I don't know the odds are that great.
+
+;; Is there simply some error in my dynamic programming implementation?
+;; How fast does the table grow, especially if we can ignore everything but the previous button
+;; press? It really does seem like this is screaming for a DP treatment with the overlapping
+;; subproblems.
+
+;; Perhaps there is a use in counting joltages down towards a zero vector rather than up to a goal?
+;; And counting those states as reachable?
+;; The number of unique states at each level, after k button presses, for j joltages and i available
+;; buttons, will be...the number of i-argument sums adding up to k.
+
+;; Part of the question is: is my DP solution incorrect or slow? If slow, how can I measure to find
+;; my bottlenecks?
+
+(comment
+  (not-any? neg? [1 2 3 4])
+  ;; => true
+  (not-any? neg? [1 2 -3 4])
+  ;; => false
+  (filter (fn [v] (not-any? neg? v)) [[1 2 3 4] [1 2 -3 4]])
+  ;; => ([1 2 3 4])
+  ())
+
+;; The above filter fn can be a basis for countdown joltages rather than reachable joltages.
+
+;; Aha! But that's not the problem. The problem is that the repeated subproblems of the DP solution
+;; may be separated by several button presses. It's best not to forget the earlier ones.
+;; So if I have buttons A B C, ...hm, it's pretty late. Best get to bed and sleep on it some more.
+
+;; Gave up and checked the Slack channel. I'm not the only one finding it tough!
+;; Many are punting to integer linear programming solvers, which seemed out-of-scope
+;; for the comp...yet here I am with Clojure as my "cheat code."
+;; Several specifically mention Z3. And that a Redditor had a really clever solution.
+;; And also everyone says part 2 is hard. I...get that.
+;; Let's take a look at that and get to bed.
+;; Oh. That was brilliant! Fun Fun Fun. Let's do that one. Not tonight.
+;; "Bifurcate your way to victory." The tl;dr should be enough. Let's go off of just that without
+;; spoilers.
+
+;; Okay, sounds great!
+;; This'll be fun. The minimum presses required is:
+;; - if 0: 0 additional presses
+;; - if any odd: presses to get all even + presses to solve the resulting joltages
+;; - if all even: twice the number of presses needed to reach half the joltage requirement
+
+(defn all-zero? [v]
+  (every? zero? v))
+
+(comment
+  (all-zero? [0 0 0 0])
+  ;; => true
+  (all-zero? [0 0 1 0])
+  ;; => false
+  ())
+
+(defn odd-indicator-vector [v]
+  "0, or 1 when the number at that position in v is odd."
+  (mapv (fn [entry] (if (even? entry) 0 1)) v))
+
+(comment
+  (odd-indicator-vector (range 8))
+  ;; => [0 1 0 1 0 1 0 1]
+  ())
+
+(defn half-v [v]
+  (mapv #(/ % 2) v))
+
+(comment
+  (half-v [1 2 5 9 10])
+  ;; => [1/2 1 5/2 9/2 5]
+  ())
+
+;; (map [:one :two :three] (range 3))
+;; => (:one :two :three)
+
+(defn joltage-from-presses
+  "Given buttons as a vector of indicator index sets and presses as a seq of button indices to press, returns the joltage applied to each indicator position as a map from index to count."
+  [buttons presses]
+  (frequencies mapcat buttons presses))
+
+(defn presses-to-vector [v presses-map]
+  (reduce (fn [result [idx val]]
+            (def dbg {:result result :idx idx :val val})
+            (assoc result idx val))
+          v
+          presses-map))
+
+(comment
+  (presses-to-vector [0 0 0] {1 3})
+  ;; => [0 3 0]
+
+  ;; (v- [1 2 3] [0 1 0])
+
+  (vec '(1 2))
+  ;; => [1 2]
+  (vector '(1 2))
+  ;; => [(1 2)]
+  ())
+
+(defn button-joltage-presses-required
+  [acc joltages buttons]
+  (cond
+    (all-zero? joltages)
+    acc
+
+    (some neg? joltages)
+    (throw (ex-info "Weird" {:joltages joltages :acc acc}))
+
+    (some odd? joltages)
+    (let [odd-spots (mapv odd? joltages)
+          presses-to-even (solve-machine {:goal odd-spots :buttons buttons})
+          even-press-joltages (presses-to-vector (vec (repeat (count joltages) 0)) presses-to-even)]
+      (recur ;; TODO: We'll need to get the parity button presses in order to update the joltages.
+       ;;       That makes me nervous, as there may be certain button presses which lead to negative values. And maybe that's okay. But it adds a DFS element to the work. Sounds satisfying, once finished.
+       (+ acc (count presses-to-even)) ;; acc' = acc + minimum presses to flip all odd joltages
+       (v- joltages even-press-joltages) ;; joltages' = joltages v- flipped joltages
+       buttons ;; buttons (same)
+       ))
+
+    :else ;; everything is even
+    (+ acc
+       (* 2 (button-joltage-presses-required 0 (half-v joltages buttons))))
+    ))
+
+
+
+#_(let [{:keys [buttons joltages]} (parse-machine (first sample-10-lines))]
+  (button-joltage-presses-required 0 joltages buttons))
+
+
+
+
+(comment
+  (defn button-joltage-presses-required [goal-joltages joltage-buttons]
+    (let [approaching-goal? (joltage-goal-checker goal-joltages)]
+      (loop [num-presses 0
+             reachable-joltages #{(vec (repeat (count goal-joltages) 0))}]
+        (when (not-empty reachable-joltages)
+          #_(def dbg {:goal-joltages goal-joltages
+                       :num-presses num-presses
+                       :reachable-joltage-count (count reachable-joltages)})
+          (if (reachable-joltages goal-joltages)
+            num-presses
+            (recur (inc num-presses)
+                   (into #{}
+                         (comp
+                          (mapcat (fn [reachable-joltage]
+                                    (map (fn [joltage-button]
+                                           (joltage-button reachable-joltage))
+                                         joltage-buttons)))
+                          (filter approaching-goal?))
+                         reachable-joltages)))))))
+
+
+  (defn solve-machine-joltage [{:keys [buttons joltages] :as machine}]
+    (button-joltage-presses-required joltages (mapv make-joltage-button buttons)))
+
+  (comment
+    (solve-machine-joltage (parse-machine (first sample-10-lines))))
+  ;; => 10
+  (map (comp solve-machine-joltage parse-machine) sample-10-lines)
+  ;; => (10 12 11)
+  (solve-machine-joltage (parse-machine (first (in-lines 10))))
+  ;; => 40
+  ;; (solve-machine-joltage (parse-machine (second (in-lines 10))))
+  ()
+
+  (defn day-10b [lines]
+    (reduce + (map (comp solve-machine-joltage parse-machine) lines)))
+
+  (comment
+    (day-10b sample-10-lines)
+    ;; => 33
+    (day-10b (in-lines 10))
+    ()))
 
 
